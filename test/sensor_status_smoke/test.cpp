@@ -120,7 +120,8 @@ bool Tester::test(void) {
 
   // the publisher lives on its own node with its own executor thread, so that its timing is not affected by
   // everything else that is being spun by the test node
-  stand_in_node_ = rclcpp::Node::make_shared("sensor_stand_in", rclcpp::NodeOptions().parameter_overrides({{"use_sim_time", true}}));
+  stand_in_node_ =
+      rclcpp::Node::make_shared("sensor_stand_in", rclcpp::NodeOptions().use_global_arguments(false).parameter_overrides({{"use_sim_time", true}}));
 
   auto qos = rclcpp::QoS(10).reliable().durability_volatile();
 
