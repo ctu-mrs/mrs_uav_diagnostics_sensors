@@ -9,3 +9,7 @@ uav1:
     y: 20.0
     z: 0.5
     heading: 1.2
+
+# sim time runs at half the wall time, so the handlers' rates are only right when they are measured in sim time
+dynamic:
+  realtime_factor: 0.5

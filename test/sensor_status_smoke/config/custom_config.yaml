@@ -29,8 +29,8 @@ mrs_uav_managers:
 
     sensor_handlers:
 
-      # every sensor handler plugin provided by this package has to be active here,
-      # the test asserts that all of them come up and report themselves ready
+      # every sensor handler plugin provided by this package is active here, plus GenericSensorHandler instances on
+      # hw_api/status configured to hit each outcome of the rate check; the test asserts the status each one reports
       active_sensor_handlers: [
         "PX4",
         "Rangefinder",
@@ -38,4 +38,46 @@ mrs_uav_managers:
         "Magnetometer",
         "RemoteController",
         "SimulationCamera",
+        "RateTooHigh",
+        "RateTooLow",
+        "MissingTopic",
       ]
+
+      # the simulator publishes hw_api/status and hw_api/distance_sensor at its simulation_rate (250 Hz), above the real
+      # PX4's 100 Hz: "100+" checks only the floor
+      PX4:
+        expected_rate: "100+"
+
+      Rangefinder:
+        expected_rate: "100+"
+
+      # fed by the test's stand-in publisher at this rate
+      SimulationCamera:
+        expected_rate: "60+"
+
+      # 250 Hz is above 100 Hz + 30 %
+      RateTooHigh:
+        address: "mrs_uav_diagnostics_sensors/GenericSensorHandler"
+        type: "AUTOPILOT"
+        topic: "hw_api/status"
+        message_type: "mrs_msgs/msg/HwApiStatus"
+        expected_rate: 100.0
+        check_frame_transform: false
+
+      # 250 Hz is below 500 Hz - 30 %
+      RateTooLow:
+        address: "mrs_uav_diagnostics_sensors/GenericSensorHandler"
+        type: "AUTOPILOT"
+        topic: "hw_api/status"
+        message_type: "mrs_msgs/msg/HwApiStatus"
+        expected_rate: 500.0
+        check_frame_transform: false
+
+      # nobody publishes this topic
+      MissingTopic:
+        address: "mrs_uav_diagnostics_sensors/GenericSensorHandler"
+        type: "AUTOPILOT"
+        topic: "hw_api/nonexistent"
+        message_type: "mrs_msgs/msg/HwApiStatus"
+        expected_rate: 10.0
+        check_frame_transform: false
