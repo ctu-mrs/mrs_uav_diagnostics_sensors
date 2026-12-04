@@ -11,6 +11,7 @@
 
 #include <mrs_uav_testing/test_generic.h>
 
+#include <map>
 #include <thread>
 
 using namespace std::chrono_literals;
@@ -23,7 +24,26 @@ static const std::string CAMERA_INFO_TOPIC = "servo_camera/camera_info";
 // the rate expected by the handler, set as a floor ("60+") in config/custom_config.yaml
 static constexpr double CAMERA_INFO_RATE = 60.0;
 
-static constexpr size_t EXPECTED_SENSOR_COUNT = 6;
+// every sensor handler active in config/custom_config.yaml: the type it has to report, and whether its fill_details() has
+// to produce something (the generic handlers have no details, the camera puts its details into SensorInfo instead)
+struct ExpectedSensor
+{
+  uint8_t type;
+  bool    has_details;
+};
+
+using mrs_msgs::msg::SensorStatus;
+
+static const std::map<std::string, ExpectedSensor> EXPECTED_SENSORS = {
+    {"PX4", {SensorStatus::TYPE_AUTOPILOT, false}},
+    {"Rangefinder", {SensorStatus::TYPE_RANGEFINDER, false}},
+    {"GNSS", {SensorStatus::TYPE_GNSS, true}},
+    {"Magnetometer", {SensorStatus::TYPE_MAGNETOMETER, true}},
+    {"RemoteController", {SensorStatus::TYPE_REMOTE_CONTROLLER, true}},
+    {"SimulationCamera", {SensorStatus::TYPE_CAMERA, false}},
+};
+
+static const size_t EXPECTED_SENSOR_COUNT = EXPECTED_SENSORS.size();
 
 class Tester : public mrs_uav_testing::TestGeneric {
 
@@ -188,6 +208,24 @@ bool Tester::test(void) {
       RCLCPP_ERROR(node_->get_logger(), "sensor '%s' is not ready: '%s'", sensor.name.c_str(), sensor.message.c_str());
       result = false;
     }
+
+    const auto expected = EXPECTED_SENSORS.find(sensor.name);
+
+    if (expected == EXPECTED_SENSORS.end()) {
+      RCLCPP_ERROR(node_->get_logger(), "unexpected sensor '%s'", sensor.name.c_str());
+      result = false;
+      continue;
+    }
+
+    if (sensor.type != expected->second.type) {
+      RCLCPP_ERROR(node_->get_logger(), "sensor '%s' has type %u, expected %u", sensor.name.c_str(), sensor.type, expected->second.type);
+      result = false;
+    }
+
+    if (expected->second.has_details && sensor.details.empty()) {
+      RCLCPP_ERROR(node_->get_logger(), "sensor '%s' has no details", sensor.name.c_str());
+      result = false;
+    }
   }
 
   if (last_health->available_sensors.size() != EXPECTED_SENSOR_COUNT) {
@@ -204,8 +242,8 @@ bool Tester::test(void) {
 
   RCLCPP_INFO(node_->get_logger(), "received SensorInfo: type=%u, details='%s'", last_sensor_info->type, last_sensor_info->details.c_str());
 
-  if (last_sensor_info->type != mrs_msgs::msg::SensorStatus::TYPE_CAMERA) {
-    RCLCPP_ERROR(node_->get_logger(), "SensorInfo has type %u, expected TYPE_CAMERA (%u)", last_sensor_info->type, mrs_msgs::msg::SensorStatus::TYPE_CAMERA);
+  if (last_sensor_info->type != SensorStatus::TYPE_CAMERA) {
+    RCLCPP_ERROR(node_->get_logger(), "SensorInfo has type %u, expected TYPE_CAMERA (%u)", last_sensor_info->type, SensorStatus::TYPE_CAMERA);
     result = false;
   }
 
