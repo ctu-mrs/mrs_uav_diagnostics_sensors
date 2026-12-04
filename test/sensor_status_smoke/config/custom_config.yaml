@@ -39,3 +39,7 @@ mrs_uav_managers:
         "RemoteController",
         "SimulationCamera",
       ]
+
+      # fed by the test's stand-in publisher at this rate
+      SimulationCamera:
+        expected_rate: "60+"

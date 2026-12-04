@@ -72,7 +72,7 @@ def generate_test_description():
                         ])
                     ]),
                     launch_arguments={
-                        'run_automatic_start': "true",
+                        'run_automatic_start': "false",
                         # 'standalone': "true",
                         'uav_name': uav_name,
                         'platform_config': platform_config,

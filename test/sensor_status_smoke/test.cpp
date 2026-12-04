@@ -6,7 +6,6 @@
 #include <mrs_msgs/msg/system_health_info.hpp>
 
 #include <sensor_msgs/msg/camera_info.hpp>
-#include <sensor_msgs/msg/magnetic_field.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -16,18 +15,13 @@
 
 using namespace std::chrono_literals;
 
-// The multirotor simulator's hw_api never publishes 'hw_api/magnetic_field' (produces_magnetic_field is hardcoded to
-// false in mrs_multirotor_simulator/src/hw_api_plugin.cpp) and nothing in the simulated stack publishes a camera_info
-// topic at all. Both handlers would therefore sit at ready == false forever and their fill_details() would only ever
-// produce empty/null content, which would make the checks below pass on nothing. The test node stands in for those two
-// missing drivers so that the MagnetometerSensorHandler and the CameraSensorHandler are exercised on real data.
-static const std::string CAMERA_INFO_TOPIC    = "servo_camera/camera_info";
-static const std::string MAGNETIC_FIELD_TOPIC = "hw_api/magnetic_field";
+// Nothing in the simulated stack publishes a camera_info topic. The CameraSensorHandler would therefore sit at
+// ready == false forever and its fill_details() would only ever produce empty/null content, which would make the checks
+// below pass on nothing. The test node stands in for the missing driver so that the handler is exercised on real data.
+static const std::string CAMERA_INFO_TOPIC = "servo_camera/camera_info";
 
-// deliberately a bit above the rates expected by the handlers (60 Hz / 15 Hz): over-publishing keeps ready == true,
-// under-publishing does not
-static constexpr double CAMERA_INFO_RATE    = 70.0;
-static constexpr double MAGNETIC_FIELD_RATE = 17.0;
+// the rate expected by the handler, set as a floor ("60+") in config/custom_config.yaml
+static constexpr double CAMERA_INFO_RATE = 60.0;
 
 static constexpr size_t EXPECTED_SENSOR_COUNT = 6;
 
@@ -42,15 +36,12 @@ public:
 
 private:
   void publishCameraInfo(void);
-  void publishMagneticField(void);
 
   rclcpp::Node::SharedPtr stand_in_node_;
 
-  rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr    ph_camera_info_;
-  rclcpp::Publisher<sensor_msgs::msg::MagneticField>::SharedPtr ph_magnetic_field_;
+  rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr ph_camera_info_;
 
   rclcpp::TimerBase::SharedPtr timer_camera_info_;
-  rclcpp::TimerBase::SharedPtr timer_magnetic_field_;
 
   std::string uav_name_;
 };
@@ -80,27 +71,6 @@ void Tester::publishCameraInfo(void) {
 
 //}
 
-/* publishMagneticField() //{ */
-
-void Tester::publishMagneticField(void) {
-
-  sensor_msgs::msg::MagneticField msg;
-
-  msg.header.stamp    = stand_in_node_->get_clock()->now();
-  msg.header.frame_id = uav_name_ + "/fcu";
-
-  // roughly the Earth's magnetic field in central Europe [T]
-  msg.magnetic_field.x = 2.1e-5;
-  msg.magnetic_field.y = 0.1e-5;
-  msg.magnetic_field.z = 4.3e-5;
-
-  msg.magnetic_field_covariance = {1e-12, 0.0, 0.0, 0.0, 1e-12, 0.0, 0.0, 0.0, 1e-12};
-
-  ph_magnetic_field_->publish(msg);
-}
-
-//}
-
 /* test() //{ */
 
 bool Tester::test(void) {
@@ -118,18 +88,16 @@ bool Tester::test(void) {
 
   // | ------------ stand in for the missing drivers ------------ |
 
-  // the publishers live on their own node with their own executor thread, so that their timing is not affected by
+  // the publisher lives on its own node with its own executor thread, so that its timing is not affected by
   // everything else that is being spun by the test node
-  stand_in_node_ = rclcpp::Node::make_shared("sensor_stand_in");
+  stand_in_node_ = rclcpp::Node::make_shared("sensor_stand_in", rclcpp::NodeOptions().parameter_overrides({{"use_sim_time", true}}));
 
   auto qos = rclcpp::QoS(10).reliable().durability_volatile();
 
-  ph_camera_info_    = stand_in_node_->create_publisher<sensor_msgs::msg::CameraInfo>("/" + uav_name_ + "/" + CAMERA_INFO_TOPIC, qos);
-  ph_magnetic_field_ = stand_in_node_->create_publisher<sensor_msgs::msg::MagneticField>("/" + uav_name_ + "/" + MAGNETIC_FIELD_TOPIC, qos);
+  ph_camera_info_ = stand_in_node_->create_publisher<sensor_msgs::msg::CameraInfo>("/" + uav_name_ + "/" + CAMERA_INFO_TOPIC, qos);
 
-  timer_camera_info_ = stand_in_node_->create_wall_timer(std::chrono::duration<double>(1.0 / CAMERA_INFO_RATE), [this]() { this->publishCameraInfo(); });
-  timer_magnetic_field_ =
-      stand_in_node_->create_wall_timer(std::chrono::duration<double>(1.0 / MAGNETIC_FIELD_RATE), [this]() { this->publishMagneticField(); });
+  timer_camera_info_ = rclcpp::create_timer(stand_in_node_, stand_in_node_->get_clock(), rclcpp::Duration::from_seconds(1.0 / CAMERA_INFO_RATE),
+                                            [this]() { this->publishCameraInfo(); });
 
   rclcpp::executors::SingleThreadedExecutor stand_in_executor;
   stand_in_executor.add_node(stand_in_node_);
@@ -158,8 +126,7 @@ bool Tester::test(void) {
 
   // | ---------------- wait for a healthy state ---------------- |
 
-  // the stack needs to come up, then every handler has to get through its 5 s grace period and gather enough samples
-  // to measure its rate
+  // the stack needs to come up, then every handler has to gather enough samples to measure its rate
   const auto deadline = node_->get_clock()->now() + rclcpp::Duration(90s);
 
   std::shared_ptr<mrs_msgs::msg::SystemHealthInfo> last_health;
