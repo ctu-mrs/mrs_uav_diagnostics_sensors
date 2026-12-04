@@ -1,6 +1,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp/time.hpp>
 
+#include <mrs_msgs/msg/errorgraph_element.hpp>
 #include <mrs_msgs/msg/sensor_info.hpp>
 #include <mrs_msgs/msg/sensor_status.hpp>
 #include <mrs_msgs/msg/system_health_info.hpp>
@@ -24,24 +25,33 @@ static const std::string CAMERA_INFO_TOPIC = "servo_camera/camera_info";
 // the rate expected by the handler, set as a floor ("60+") in config/custom_config.yaml
 static constexpr double CAMERA_INFO_RATE = 60.0;
 
-// every sensor handler active in config/custom_config.yaml: the type it has to report, and whether its fill_details() has
-// to produce something (the generic handlers have no details, the camera puts its details into SensorInfo instead)
+// every sensor handler active in config/custom_config.yaml: the readiness, type and level it has to report, and whether
+// its fill_details() has to produce something (the generic handlers have no details, the camera puts its details into
+// SensorInfo instead)
 struct ExpectedSensor
 {
+  bool    ready;
   uint8_t type;
+  uint8_t level;
   bool    has_details;
 };
 
 using mrs_msgs::msg::SensorStatus;
 
 static const std::map<std::string, ExpectedSensor> EXPECTED_SENSORS = {
-    {"PX4", {SensorStatus::TYPE_AUTOPILOT, false}},
-    {"Rangefinder", {SensorStatus::TYPE_RANGEFINDER, false}},
-    {"GNSS", {SensorStatus::TYPE_GNSS, true}},
-    {"Magnetometer", {SensorStatus::TYPE_MAGNETOMETER, true}},
-    {"RemoteController", {SensorStatus::TYPE_REMOTE_CONTROLLER, true}},
-    {"SimulationCamera", {SensorStatus::TYPE_CAMERA, false}},
+    {"PX4", {true, SensorStatus::TYPE_AUTOPILOT, SensorStatus::OK, false}},
+    {"Rangefinder", {true, SensorStatus::TYPE_RANGEFINDER, SensorStatus::OK, false}},
+    {"GNSS", {true, SensorStatus::TYPE_GNSS, SensorStatus::OK, true}},
+    {"Magnetometer", {true, SensorStatus::TYPE_MAGNETOMETER, SensorStatus::OK, true}},
+    {"RemoteController", {true, SensorStatus::TYPE_REMOTE_CONTROLLER, SensorStatus::OK, true}},
+    {"SimulationCamera", {true, SensorStatus::TYPE_CAMERA, SensorStatus::OK, false}},
+    {"RateTooHigh", {true, SensorStatus::TYPE_AUTOPILOT, SensorStatus::WARN, false}},
+    {"RateTooLow", {false, SensorStatus::TYPE_AUTOPILOT, SensorStatus::WARN, false}},
+    {"MissingTopic", {false, SensorStatus::TYPE_AUTOPILOT, SensorStatus::ERROR, false}},
 };
+
+// the MissingTopic handler has to make DiagnosticsManager report waiting for its topic in the errorgraph
+static const std::string MISSING_TOPIC = "hw_api/nonexistent";
 
 static const size_t EXPECTED_SENSOR_COUNT = EXPECTED_SENSORS.size();
 
@@ -130,6 +140,7 @@ bool Tester::test(void) {
 
   std::shared_ptr<mrs_msgs::msg::SystemHealthInfo> health_msg;
   std::shared_ptr<mrs_msgs::msg::SensorInfo>       sensor_info_msg;
+  bool                                             missing_topic_wait = false;
 
   // the manager publishes on '~/system_health_info_out', which mrs_uav_system.launch.py remaps to '~/system_health_info'
   auto sh_health = node_->create_subscription<mrs_msgs::msg::SystemHealthInfo>(
@@ -144,36 +155,53 @@ bool Tester::test(void) {
                                                                                 sensor_info_msg = msg;
                                                                               });
 
-  // | ---------------- wait for a healthy state ---------------- |
+  // DiagnosticsManager's ErrorPublisher publishes its errorgraph element on '~/errors', remapped to '<uav_name>/errors'
+  auto sh_errors = node_->create_subscription<mrs_msgs::msg::ErrorgraphElement>(
+      "/" + uav_name_ + "/errors", rclcpp::SystemDefaultsQoS(), [&](const mrs_msgs::msg::ErrorgraphElement::SharedPtr msg) {
+        if (msg->source_node.node != "DiagnosticsManager") {
+          return;
+        }
+        for (const auto &error : msg->errors) {
+          if (error.type == mrs_msgs::msg::ErrorgraphError::TYPE_WAITING_FOR_TOPIC && error.waited_for_topic == MISSING_TOPIC) {
+            std::scoped_lock lock(mutex_msgs);
+            missing_topic_wait = true;
+          }
+        }
+      });
+
+  // | --------------- wait for the expected state -------------- |
 
   // the stack needs to come up, then every handler has to gather enough samples to measure its rate
   const auto deadline = node_->get_clock()->now() + rclcpp::Duration(90s);
 
   std::shared_ptr<mrs_msgs::msg::SystemHealthInfo> last_health;
   std::shared_ptr<mrs_msgs::msg::SensorInfo>       last_sensor_info;
+  bool                                             last_missing_topic_wait = false;
 
-  bool all_healthy = false;
+  bool all_as_expected = false;
 
   while (rclcpp::ok() && node_->get_clock()->now() < deadline) {
 
     {
       std::scoped_lock lock(mutex_msgs);
-      last_health      = health_msg;
-      last_sensor_info = sensor_info_msg;
+      last_health             = health_msg;
+      last_sensor_info        = sensor_info_msg;
+      last_missing_topic_wait = missing_topic_wait;
     }
 
-    if (last_health && last_health->available_sensors.size() == EXPECTED_SENSOR_COUNT && last_sensor_info) {
+    if (last_health && last_health->available_sensors.size() == EXPECTED_SENSOR_COUNT && last_sensor_info && last_missing_topic_wait) {
 
-      all_healthy = true;
+      all_as_expected = true;
 
       for (const auto &sensor : last_health->available_sensors) {
-        if (!sensor.ready) {
-          all_healthy = false;
+        const auto expected = EXPECTED_SENSORS.find(sensor.name);
+        if (expected == EXPECTED_SENSORS.end() || sensor.ready != expected->second.ready || sensor.level != expected->second.level) {
+          all_as_expected = false;
           break;
         }
       }
 
-      if (all_healthy) {
+      if (all_as_expected) {
         break;
       }
     }
@@ -204,17 +232,24 @@ bool Tester::test(void) {
       RCLCPP_INFO(node_->get_logger(), "    detail: '%s' = '%s'", detail.key.c_str(), detail.value.c_str());
     }
 
-    if (!sensor.ready) {
-      RCLCPP_ERROR(node_->get_logger(), "sensor '%s' is not ready: '%s'", sensor.name.c_str(), sensor.message.c_str());
-      result = false;
-    }
-
     const auto expected = EXPECTED_SENSORS.find(sensor.name);
 
     if (expected == EXPECTED_SENSORS.end()) {
       RCLCPP_ERROR(node_->get_logger(), "unexpected sensor '%s'", sensor.name.c_str());
       result = false;
       continue;
+    }
+
+    if (sensor.ready != expected->second.ready) {
+      RCLCPP_ERROR(node_->get_logger(), "sensor '%s' has ready=%s, expected %s: '%s'", sensor.name.c_str(), sensor.ready ? "true" : "false",
+                   expected->second.ready ? "true" : "false", sensor.message.c_str());
+      result = false;
+    }
+
+    if (sensor.level != expected->second.level) {
+      RCLCPP_ERROR(node_->get_logger(), "sensor '%s' has level %u, expected %u: '%s'", sensor.name.c_str(), sensor.level, expected->second.level,
+                   sensor.message.c_str());
+      result = false;
     }
 
     if (sensor.type != expected->second.type) {
@@ -275,8 +310,13 @@ bool Tester::test(void) {
     result = false;
   }
 
-  if (!all_healthy) {
-    RCLCPP_ERROR(node_->get_logger(), "the sensor handlers did not all report themselves ready within the deadline");
+  if (!last_missing_topic_wait) {
+    RCLCPP_ERROR(node_->get_logger(), "DiagnosticsManager did not report waiting for '%s' in the errorgraph", MISSING_TOPIC.c_str());
+    result = false;
+  }
+
+  if (!all_as_expected) {
+    RCLCPP_ERROR(node_->get_logger(), "the sensor handlers did not all report the expected status within the deadline");
   }
 
   return result;
