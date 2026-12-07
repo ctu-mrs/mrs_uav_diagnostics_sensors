@@ -1,7 +1,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp/time.hpp>
 
-#include <mrs_msgs/msg/errorgraph_element.hpp>
+#include <mrs_msgs/msg/errorgraph_element_array.hpp>
 #include <mrs_msgs/msg/sensor_info.hpp>
 #include <mrs_msgs/msg/sensor_status.hpp>
 #include <mrs_msgs/msg/system_health_info.hpp>
@@ -156,16 +156,18 @@ bool Tester::test(void) {
                                                                                 sensor_info_msg = msg;
                                                                               });
 
-  // DiagnosticsManager's ErrorPublisher publishes its errorgraph element on '~/errors', remapped to '<uav_name>/errors'
-  auto sh_errors = node_->create_subscription<mrs_msgs::msg::ErrorgraphElement>(
-      "/" + uav_name_ + "/errors", rclcpp::SystemDefaultsQoS(), [&](const mrs_msgs::msg::ErrorgraphElement::SharedPtr msg) {
-        if (msg->source_node.node != "DiagnosticsManager") {
-          return;
-        }
-        for (const auto &error : msg->errors) {
-          if (error.type == mrs_msgs::msg::ErrorgraphError::TYPE_WAITING_FOR_TOPIC && error.waited_for_topic == "/" + uav_name_ + "/" + MISSING_TOPIC) {
-            std::scoped_lock lock(mutex_msgs);
-            missing_topic_wait = true;
+  // DiagnosticsManager's ErrorPublisher publishes its errorgraph elements on '~/errors', remapped to '<uav_name>/errors'
+  auto sh_errors = node_->create_subscription<mrs_msgs::msg::ErrorgraphElementArray>(
+      "/" + uav_name_ + "/errors", rclcpp::SystemDefaultsQoS(), [&](const mrs_msgs::msg::ErrorgraphElementArray::SharedPtr msg) {
+        for (const auto &element : msg->elements) {
+          if (element.source_node.node != "DiagnosticsManager") {
+            continue;
+          }
+          for (const auto &error : element.errors) {
+            if (error.type == mrs_msgs::msg::ErrorgraphError::TYPE_WAITING_FOR_TOPIC && error.waited_for_topic == "/" + uav_name_ + "/" + MISSING_TOPIC) {
+              std::scoped_lock lock(mutex_msgs);
+              missing_topic_wait = true;
+            }
           }
         }
       });
