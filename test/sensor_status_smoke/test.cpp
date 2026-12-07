@@ -163,7 +163,7 @@ bool Tester::test(void) {
           return;
         }
         for (const auto &error : msg->errors) {
-          if (error.type == mrs_msgs::msg::ErrorgraphError::TYPE_WAITING_FOR_TOPIC && error.waited_for_topic == MISSING_TOPIC) {
+          if (error.type == mrs_msgs::msg::ErrorgraphError::TYPE_WAITING_FOR_TOPIC && error.waited_for_topic == "/" + uav_name_ + "/" + MISSING_TOPIC) {
             std::scoped_lock lock(mutex_msgs);
             missing_topic_wait = true;
           }
@@ -294,7 +294,7 @@ bool Tester::test(void) {
   }
 
   // don't check the exact numbers, just that the handler really filled the structure in from the camera_info it got
-  if (!details.contains("camera_topic") || details["camera_topic"].get<std::string>() != CAMERA_INFO_TOPIC) {
+  if (!details.contains("camera_topic") || details["camera_topic"].get<std::string>() != "/" + uav_name_ + "/" + CAMERA_INFO_TOPIC) {
     RCLCPP_ERROR(node_->get_logger(), "SensorInfo details do not carry the expected 'camera_topic'");
     result = false;
   }
@@ -312,7 +312,7 @@ bool Tester::test(void) {
   }
 
   if (!last_missing_topic_wait) {
-    RCLCPP_ERROR(node_->get_logger(), "DiagnosticsManager did not report waiting for '%s' in the errorgraph", MISSING_TOPIC.c_str());
+    RCLCPP_ERROR(node_->get_logger(), "DiagnosticsManager did not report waiting for '/%s/%s' in the errorgraph", uav_name_.c_str(), MISSING_TOPIC.c_str());
     result = false;
   }
 
