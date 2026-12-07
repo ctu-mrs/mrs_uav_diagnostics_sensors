@@ -1,7 +1,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp/time.hpp>
 
-#include <mrs_msgs/msg/errorgraph_element.hpp>
+#include <mrs_msgs/msg/errorgraph_element_array.hpp>
 #include <mrs_msgs/msg/sensor_info.hpp>
 #include <mrs_msgs/msg/sensor_status.hpp>
 #include <mrs_msgs/msg/system_health_info.hpp>
@@ -156,16 +156,18 @@ bool Tester::test(void) {
                                                                                 sensor_info_msg = msg;
                                                                               });
 
-  // DiagnosticsManager's ErrorPublisher publishes its errorgraph element on '~/errors', remapped to '<uav_name>/errors'
-  auto sh_errors = node_->create_subscription<mrs_msgs::msg::ErrorgraphElement>(
-      "/" + uav_name_ + "/errors", rclcpp::SystemDefaultsQoS(), [&](const mrs_msgs::msg::ErrorgraphElement::SharedPtr msg) {
-        if (msg->source_node.node != "DiagnosticsManager") {
-          return;
-        }
-        for (const auto &error : msg->errors) {
-          if (error.type == mrs_msgs::msg::ErrorgraphError::TYPE_WAITING_FOR_TOPIC && error.waited_for_topic == MISSING_TOPIC) {
-            std::scoped_lock lock(mutex_msgs);
-            missing_topic_wait = true;
+  // DiagnosticsManager's ErrorPublisher publishes its errorgraph elements on '~/errors', remapped to '<uav_name>/errors'
+  auto sh_errors = node_->create_subscription<mrs_msgs::msg::ErrorgraphElementArray>(
+      "/" + uav_name_ + "/errors", rclcpp::SystemDefaultsQoS(), [&](const mrs_msgs::msg::ErrorgraphElementArray::SharedPtr msg) {
+        for (const auto &element : msg->elements) {
+          if (element.source_node.node != "DiagnosticsManager") {
+            continue;
+          }
+          for (const auto &error : element.errors) {
+            if (error.type == mrs_msgs::msg::ErrorgraphError::TYPE_WAITING_FOR_TOPIC && error.waited_for_topic == "/" + uav_name_ + "/" + MISSING_TOPIC) {
+              std::scoped_lock lock(mutex_msgs);
+              missing_topic_wait = true;
+            }
           }
         }
       });
@@ -294,7 +296,7 @@ bool Tester::test(void) {
   }
 
   // don't check the exact numbers, just that the handler really filled the structure in from the camera_info it got
-  if (!details.contains("camera_topic") || details["camera_topic"].get<std::string>() != CAMERA_INFO_TOPIC) {
+  if (!details.contains("camera_topic") || details["camera_topic"].get<std::string>() != "/" + uav_name_ + "/" + CAMERA_INFO_TOPIC) {
     RCLCPP_ERROR(node_->get_logger(), "SensorInfo details do not carry the expected 'camera_topic'");
     result = false;
   }
@@ -312,7 +314,7 @@ bool Tester::test(void) {
   }
 
   if (!last_missing_topic_wait) {
-    RCLCPP_ERROR(node_->get_logger(), "DiagnosticsManager did not report waiting for '%s' in the errorgraph", MISSING_TOPIC.c_str());
+    RCLCPP_ERROR(node_->get_logger(), "DiagnosticsManager did not report waiting for '/%s/%s' in the errorgraph", uav_name_.c_str(), MISSING_TOPIC.c_str());
     result = false;
   }
 
